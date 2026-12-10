@@ -32,6 +32,8 @@ public final class ApiJson {
         map.put("address", user.getAddress());
         map.put("region", user.getRegion());
         map.put("seller_type", user.getSellerType());
+        map.put("store_name", user.getStoreName());
+        map.put("kyc_status", user.getKycStatus() == null ? "none" : user.getKycStatus());
         map.put("role", user.getRole() == null ? "user" : user.getRole());
         map.put("banned_at", formatInstant(user.getBannedAt()));
         map.put("extra_listing_slots", user.getExtraListingSlots() == null ? 0 : user.getExtraListingSlots());
@@ -52,12 +54,16 @@ public final class ApiJson {
         map.put("name", user.getName());
         map.put("email", user.getEmail());
         map.put("seller_type", user.getSellerType());
+        map.put("store_name", user.getStoreName());
+        map.put("kyc_status", user.getKycStatus() == null ? "none" : user.getKycStatus());
         map.put("role", user.getRole() == null ? "user" : user.getRole());
         map.put("banned_at", formatInstant(user.getBannedAt()));
         map.put("extra_listing_slots", user.getExtraListingSlots() == null ? 0 : user.getExtraListingSlots());
         map.put("region", user.getRegion());
         map.put("phone", user.getPhone());
         map.put("address", user.getAddress());
+        map.put("two_factor_confirmed_at", formatInstant(user.getTwoFactorConfirmedAt()));
+        map.put("two_factor_enabled", user.hasConfirmedTwoFactor());
         map.put("created_at", formatInstant(user.getCreatedAt()));
         return map;
     }
@@ -70,6 +76,8 @@ public final class ApiJson {
         map.put("id", user.getId());
         map.put("name", user.getName());
         map.put("seller_type", user.getSellerType());
+        map.put("store_name", user.getStoreName());
+        map.put("kyc_status", user.getKycStatus() == null ? "none" : user.getKycStatus());
         map.put("region", user.getRegion());
         map.put("created_at", formatInstant(user.getCreatedAt()));
         return map;
@@ -94,6 +102,9 @@ public final class ApiJson {
         map.put("image_path", listing.getImagePath());
         map.put("image_url", imageUrl(listing.getImagePath()));
         map.put("meetup_location", listing.getMeetupLocation());
+        map.put("deal_method", listing.getDealMethod() == null ? "meetup" : listing.getDealMethod());
+        map.put("shipping_enabled", listing.isShippingEnabled());
+        map.put("hidden", listing.isHidden());
         map.put("views_count", listing.getViewsCount() == null ? 0 : listing.getViewsCount());
         map.put("trending_until", formatInstant(listing.getTrendingUntil()));
         map.put("is_trending", listing.isTrending());
@@ -118,6 +129,7 @@ public final class ApiJson {
         map.put("name", user.getName());
         map.put("region", user.getRegion());
         map.put("seller_type", user.getSellerType());
+        map.put("store_name", user.getStoreName());
         return map;
     }
 

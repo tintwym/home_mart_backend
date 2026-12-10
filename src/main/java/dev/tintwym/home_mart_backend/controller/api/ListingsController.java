@@ -2,21 +2,25 @@ package dev.tintwym.home_mart_backend.controller.api;
 
 import dev.tintwym.home_mart_backend.entity.Category;
 import dev.tintwym.home_mart_backend.entity.Listing;
+import dev.tintwym.home_mart_backend.entity.ListingImage;
 import dev.tintwym.home_mart_backend.entity.Review;
 import dev.tintwym.home_mart_backend.entity.Subcategory;
 import dev.tintwym.home_mart_backend.entity.User;
 import dev.tintwym.home_mart_backend.repository.CategoryRepository;
+import dev.tintwym.home_mart_backend.repository.ListingImageRepository;
 import dev.tintwym.home_mart_backend.repository.ListingRepository;
 import dev.tintwym.home_mart_backend.repository.ReviewRepository;
 import dev.tintwym.home_mart_backend.repository.SubcategoryRepository;
 import dev.tintwym.home_mart_backend.repository.UserRepository;
 import dev.tintwym.home_mart_backend.mapper.ApiJson;
 import dev.tintwym.home_mart_backend.service.ListingSoldService;
+import dev.tintwym.home_mart_backend.service.ShopConfig;
 import dev.tintwym.home_mart_backend.utility.UlidService;
 import dev.tintwym.home_mart_backend.utility.ApiResponses;
 import dev.tintwym.home_mart_backend.utility.AuthSupport;
 import dev.tintwym.home_mart_backend.dto.ApiRequests.ListingRequest;
 import jakarta.validation.Valid;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,6 +51,7 @@ public class ListingsController {
     private final ReviewRepository reviewRepository;
     private final UserRepository userRepository;
     private final ListingSoldService listingSoldService;
+    private final ListingImageRepository listingImageRepository;
 
     public ListingsController(
             ListingRepository listingRepository,
@@ -54,13 +59,15 @@ public class ListingsController {
             CategoryRepository categoryRepository,
             ReviewRepository reviewRepository,
             UserRepository userRepository,
-            ListingSoldService listingSoldService) {
+            ListingSoldService listingSoldService,
+            ListingImageRepository listingImageRepository) {
         this.listingRepository = listingRepository;
         this.subcategoryRepository = subcategoryRepository;
         this.categoryRepository = categoryRepository;
         this.reviewRepository = reviewRepository;
         this.userRepository = userRepository;
         this.listingSoldService = listingSoldService;
+        this.listingImageRepository = listingImageRepository;
     }
 
     @GetMapping
@@ -68,6 +75,10 @@ public class ListingsController {
     public ResponseEntity<?> index(
             @RequestParam(required = false) String q,
             @RequestParam(required = false) String category,
+            @RequestParam(required = false) String condition,
+            @RequestParam(required = false) BigDecimal minPrice,
+            @RequestParam(required = false) BigDecimal maxPrice,
+            @RequestParam(required = false) String dealMethod,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(name = "per_page", defaultValue = "20") int perPage) {
         int size = Math.max(1, Math.min(50, perPage));
@@ -93,6 +104,19 @@ public class ListingsController {
         } else {
             all = listingRepository.search(q, subcategoryId, null);
         }
+        all = all.stream()
+                .filter(l -> !l.isHidden())
+                .filter(l -> condition == null
+                        || condition.isBlank()
+                        || condition.equalsIgnoreCase(l.getCondition()))
+                .filter(l -> minPrice == null || l.getPrice().compareTo(minPrice) >= 0)
+                .filter(l -> maxPrice == null || l.getPrice().compareTo(maxPrice) <= 0)
+                .filter(l -> dealMethod == null
+                        || dealMethod.isBlank()
+                        || dealMethod.equalsIgnoreCase(l.getDealMethod())
+                        || "both".equalsIgnoreCase(l.getDealMethod())
+                        || ("shipping".equalsIgnoreCase(dealMethod) && l.isShippingEnabled()))
+                .toList();
 
         int total = all.size();
         int lastPage = Math.max(1, (int) Math.ceil(total / (double) size));
@@ -121,7 +145,7 @@ public class ListingsController {
     @Transactional
     public ResponseEntity<?> show(@PathVariable String id) {
         Listing listing = listingRepository.findByIdWithRelations(id).orElse(null);
-        if (listing == null) {
+        if (listing == null || listing.isHidden()) {
             return ApiResponses.notFound("Listing not found.");
         }
         int views = listing.getViewsCount() == null ? 0 : listing.getViewsCount();
@@ -161,8 +185,11 @@ public class ListingsController {
         data.put("condition", listing.getCondition());
         data.put("price", listing.getPrice());
         data.put("meetup_location", listing.getMeetupLocation());
+        data.put("deal_method", listing.getDealMethod() == null ? "meetup" : listing.getDealMethod());
+        data.put("shipping_enabled", listing.isShippingEnabled());
         data.put("image_url", ApiJson.imageUrl(listing.getImagePath()));
         data.put("image_path", listing.getImagePath());
+        data.put("images", imageUrlsFor(listing.getId(), listing.getImagePath()));
         data.put("trending_until", ApiJson.formatInstant(listing.getTrendingUntil()));
         data.put("is_trending", listing.isTrending());
         data.put("views_count", listing.getViewsCount());
@@ -180,6 +207,16 @@ public class ListingsController {
     @Transactional
     public ResponseEntity<?> store(@Valid @RequestBody ListingRequest request) {
         String userId = AuthSupport.currentUserId();
+        User user = userRepository.findById(userId).orElse(null);
+        if (user == null) {
+            return ApiResponses.notFound("User not found.");
+        }
+        long count = listingRepository.countByUserId(userId);
+        int max = ShopConfig.maxListingSlots(user.getSellerType(), user.getExtraListingSlots());
+        if (count >= max) {
+            return ApiResponses.unprocessable(
+                    "Listing limit reached (" + max + "). Buy more slots or upgrade to a business account.");
+        }
         if (!CONDITIONS.contains(request.condition())) {
             return ApiResponses.unprocessable("Invalid condition.");
         }
@@ -194,6 +231,7 @@ public class ListingsController {
         listing.setUserId(userId);
         applyRequest(listing, request);
         listingRepository.save(listing);
+        saveImages(listing, request);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("data", Map.of("id", listing.getId()));
@@ -220,6 +258,7 @@ public class ListingsController {
         }
         applyRequest(listing, request);
         listingRepository.save(listing);
+        saveImages(listing, request);
         return ResponseEntity.ok(Map.of("message", "Listing updated."));
     }
 
@@ -234,6 +273,8 @@ public class ListingsController {
         if (!userId.equals(listing.getUserId())) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("message", "Forbidden."));
         }
+        listingImageRepository.findByListingIdOrderBySortOrderAsc(id)
+                .forEach(listingImageRepository::delete);
         listingRepository.delete(listing);
         return ResponseEntity.ok(Map.of("message", "Listing deleted."));
     }
@@ -246,11 +287,74 @@ public class ListingsController {
         listing.setPrice(request.price());
         if (request.imageUrl() != null && !request.imageUrl().isBlank()) {
             listing.setImagePath(request.imageUrl().trim());
+        } else if (request.imageUrls() != null && !request.imageUrls().isEmpty()) {
+            String first = request.imageUrls().stream()
+                    .filter(u -> u != null && !u.isBlank())
+                    .findFirst()
+                    .orElse(null);
+            if (first != null) {
+                listing.setImagePath(first.trim());
+            }
         }
         listing.setMeetupLocation(
                 request.meetupLocation() == null || request.meetupLocation().isBlank()
                         ? null
                         : request.meetupLocation().trim());
+        if (request.dealMethod() != null && !request.dealMethod().isBlank()) {
+            String method = request.dealMethod().trim().toLowerCase();
+            if (Set.of("meetup", "shipping", "both").contains(method)) {
+                listing.setDealMethod(method);
+            }
+        }
+        if (request.shippingEnabled() != null) {
+            listing.setShippingEnabled(request.shippingEnabled());
+            if (Boolean.TRUE.equals(request.shippingEnabled())
+                    && (listing.getDealMethod() == null || "meetup".equals(listing.getDealMethod()))) {
+                listing.setDealMethod("both");
+            }
+        }
+    }
+
+    private void saveImages(Listing listing, ListingRequest request) {
+        List<String> urls = new ArrayList<>();
+        if (request.imageUrls() != null) {
+            for (String url : request.imageUrls()) {
+                if (url != null && !url.isBlank()) {
+                    urls.add(url.trim());
+                }
+            }
+        }
+        if (urls.isEmpty() && request.imageUrl() != null && !request.imageUrl().isBlank()) {
+            urls.add(request.imageUrl().trim());
+        }
+        if (urls.isEmpty()) {
+            return;
+        }
+        listingImageRepository.findByListingIdOrderBySortOrderAsc(listing.getId())
+                .forEach(listingImageRepository::delete);
+        short order = 0;
+        for (String url : urls) {
+            ListingImage image = new ListingImage();
+            image.setListingId(listing.getId());
+            image.setPath(url);
+            image.setSortOrder(order++);
+            listingImageRepository.save(image);
+        }
+        listing.setImagePath(urls.get(0));
+        listingRepository.save(listing);
+    }
+
+    private List<String> imageUrlsFor(String listingId, String primaryPath) {
+        List<String> urls = listingImageRepository.findByListingIdOrderBySortOrderAsc(listingId).stream()
+                .map(ListingImage::getPath)
+                .map(ApiJson::imageUrl)
+                .filter(u -> u != null && !u.isBlank())
+                .toList();
+        if (!urls.isEmpty()) {
+            return urls;
+        }
+        String primary = ApiJson.imageUrl(primaryPath);
+        return primary == null ? List.of() : List.of(primary);
     }
 
     private void hydrate(Listing listing) {

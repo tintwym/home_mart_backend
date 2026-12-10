@@ -45,6 +45,17 @@ public class OrderEntity {
     @Column(name = "payment_reference")
     private String paymentReference;
 
+    /** meetup | shipping | cod */
+    @Column(name = "deal_method", length = 20)
+    private String dealMethod = "meetup";
+
+    @Column(name = "shipping_address", columnDefinition = "text")
+    private String shippingAddress;
+
+    /** Buyer claimed they paid (C2C local QR / transfer). */
+    @Column(name = "buyer_paid_at")
+    private Instant buyerPaidAt;
+
     @Column(name = "created_at")
     private Instant createdAt;
 
@@ -133,6 +144,30 @@ public class OrderEntity {
 
     public void setPaymentReference(String paymentReference) {
         this.paymentReference = paymentReference;
+    }
+
+    public String getDealMethod() {
+        return dealMethod;
+    }
+
+    public void setDealMethod(String dealMethod) {
+        this.dealMethod = dealMethod;
+    }
+
+    public String getShippingAddress() {
+        return shippingAddress;
+    }
+
+    public void setShippingAddress(String shippingAddress) {
+        this.shippingAddress = shippingAddress;
+    }
+
+    public Instant getBuyerPaidAt() {
+        return buyerPaidAt;
+    }
+
+    public void setBuyerPaidAt(Instant buyerPaidAt) {
+        this.buyerPaidAt = buyerPaidAt;
     }
 
     public Instant getCreatedAt() {

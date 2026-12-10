@@ -102,13 +102,23 @@ public class OrderFulfillmentService {
             return refunded ? "conflict_refunded" : "conflict_no_refund";
         }
 
-        order.setStatus(OrderStatuses.PAID);
+        markPaid(order, stripeService.isTestMode() ? "stripe_test" : "stripe", session.getId());
         order.setStripeSessionId(session.getId());
-        order.setPaymentGateway("stripe_test");
-        order.setPaymentReference("test_checkout");
+        orderRepository.save(order);
+        return "paid";
+    }
+
+    @Transactional
+    public void markPaid(OrderEntity order, String gateway, String reference) {
+        order.setStatus(OrderStatuses.PAID);
+        if (gateway != null) {
+            order.setPaymentGateway(gateway);
+        }
+        if (reference != null) {
+            order.setPaymentReference(reference);
+        }
         orderRepository.save(order);
         cartItemRepository.deleteByUserId(order.getUserId());
-        return "paid";
     }
 
     @Transactional

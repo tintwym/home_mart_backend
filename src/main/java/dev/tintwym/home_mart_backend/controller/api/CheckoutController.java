@@ -78,11 +78,35 @@ public class CheckoutController {
     @Transactional
     public ResponseEntity<?> checkout(
             HttpServletRequest request,
-            @RequestParam(required = false) String region) {
+            @RequestParam(required = false) String region,
+            @RequestParam(required = false) String dealMethod,
+            @RequestBody(required = false) Map<String, Object> bodyIn) {
         String userId = AuthSupport.currentUserId();
         List<CartItem> cartItems = cartItemRepository.findByUserId(userId);
         if (cartItems.isEmpty()) {
             return ApiResponses.unprocessable("Your cart is empty.");
+        }
+
+        String requestedDeal = dealMethod;
+        String shippingAddress = null;
+        if (bodyIn != null) {
+            if (requestedDeal == null && bodyIn.get("deal_method") != null) {
+                requestedDeal = String.valueOf(bodyIn.get("deal_method"));
+            }
+            if (bodyIn.get("shipping_address") != null) {
+                shippingAddress = String.valueOf(bodyIn.get("shipping_address")).trim();
+            }
+        }
+        if (requestedDeal == null || requestedDeal.isBlank()) {
+            requestedDeal = "meetup";
+        }
+        requestedDeal = requestedDeal.trim().toLowerCase();
+        if (!Set.of("meetup", "shipping", "cod").contains(requestedDeal)) {
+            return ApiResponses.unprocessable("deal_method must be meetup, shipping, or cod.");
+        }
+        if (("shipping".equals(requestedDeal) || "cod".equals(requestedDeal))
+                && (shippingAddress == null || shippingAddress.isBlank())) {
+            return ApiResponses.unprocessable("shipping_address is required for shipping/COD.");
         }
 
         List<String> listingIds = cartItems.stream().map(CartItem::getListingId).toList();
@@ -96,11 +120,18 @@ public class CheckoutController {
         List<Listing> purchasableListings = new ArrayList<>();
         for (CartItem cartItem : cartItems) {
             Listing listing = listingsById.get(cartItem.getListingId());
-            if (listing == null || userId.equals(listing.getUserId())) {
+            if (listing == null || userId.equals(listing.getUserId()) || listing.isHidden()) {
                 continue;
             }
             if (listingSoldService.isSold(listing.getId())) {
                 continue;
+            }
+            if (("shipping".equals(requestedDeal) || "cod".equals(requestedDeal))
+                    && !listing.isShippingEnabled()
+                    && !"shipping".equalsIgnoreCase(listing.getDealMethod())
+                    && !"both".equalsIgnoreCase(listing.getDealMethod())) {
+                return ApiResponses.unprocessable(
+                        "Listing \"" + listing.getTitle() + "\" does not support shipping.");
             }
             OrderItem item = new OrderItem();
             item.setId(UlidService.newUlid());
@@ -122,13 +153,17 @@ public class CheckoutController {
         List<String> availableMethods;
         if ("MM".equals(flowRegion)) {
             paymentFlow = "c2c_mm";
-            availableMethods = ShopConfig.MYANMAR_PAYMENT_METHODS;
+            availableMethods = new ArrayList<>(ShopConfig.MYANMAR_PAYMENT_METHODS);
+            availableMethods.add("meetup");
         } else if ("VN".equals(flowRegion)) {
             paymentFlow = "c2c_vn";
-            availableMethods = List.of("meetup");
+            availableMethods = new ArrayList<>(List.of("meetup", "vnqr"));
+            availableMethods.addAll(ShopConfig.VIETNAM_PAYMENT_METHODS.stream()
+                    .filter(m -> !availableMethods.contains(m))
+                    .toList());
         } else {
             paymentFlow = "stripe";
-            availableMethods = List.of("card_test");
+            availableMethods = List.of("card");
         }
 
         orderFulfillmentService.releaseBuyerReservations(userId, null);
@@ -138,6 +173,8 @@ public class CheckoutController {
         order.setUserId(userId);
         order.setStatus(OrderStatuses.PENDING);
         order.setTotal(total);
+        order.setDealMethod(requestedDeal);
+        order.setShippingAddress(shippingAddress);
         orderRepository.save(order);
 
         for (OrderItem item : pendingItems) {
@@ -145,19 +182,16 @@ public class CheckoutController {
             orderItemRepository.save(item);
         }
 
-        if ("c2c_mm".equals(paymentFlow) || "c2c_vn".equals(paymentFlow) || "stripe".equals(paymentFlow)) {
-            orderFulfillmentService.markReserved(order);
-        }
+        orderFulfillmentService.markReserved(order);
 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("order", orderJson(order));
         body.put("payment_flow", paymentFlow);
         body.put("available_methods", availableMethods);
-        body.put("test_mode", true);
         body.put("flow_region", flowRegion);
         if ("c2c_mm".equals(paymentFlow) || "c2c_vn".equals(paymentFlow)) {
             body.put("flow", "c2c");
-            body.put("default_method", "c2c_mm".equals(paymentFlow) ? "mmqr" : "vnqr");
+            body.put("default_method", "c2c_mm".equals(paymentFlow) ? "mmqr" : "meetup");
         }
         return ResponseEntity.status(HttpStatus.CREATED).body(body);
     }
@@ -212,12 +246,93 @@ public class CheckoutController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("order", orderMap);
         body.put("mmqr", mmqrCheckoutService.buildMmqrForOrder(order));
-        body.put("payment_methods", ShopConfig.MYANMAR_PAYMENT_METHODS);
+        List<String> methods = new ArrayList<>(ShopConfig.MYANMAR_PAYMENT_METHODS);
+        methods.add("meetup");
+        body.put("payment_methods", methods);
         body.put("default_method", "mmqr");
         body.put("merchant", merchantJson());
         body.put("region", "MM");
-        body.put("test_mode", true);
         return ResponseEntity.ok(body);
+    }
+
+    @GetMapping("/orders/sold")
+    @Transactional(readOnly = true)
+    public ResponseEntity<?> soldOrders() {
+        String sellerId = AuthSupport.currentUserId();
+        List<Map<String, Object>> data = orderRepository
+                .findSoldForSeller(sellerId, OrderStatuses.SELLER_VISIBLE)
+                .stream()
+                .map(this::orderJson)
+                .toList();
+        return ResponseEntity.ok(Map.of("data", data));
+    }
+
+    @PostMapping("/orders/{id}/buyer-paid")
+    @Transactional
+    public ResponseEntity<?> buyerPaid(@PathVariable String id) {
+        String userId = AuthSupport.currentUserId();
+        OrderEntity order = orderRepository.findById(id).orElse(null);
+        if (order == null || !userId.equals(order.getUserId())) {
+            return ApiResponses.notFound("Order not found.");
+        }
+        if (!OrderStatuses.ARRANGED.equals(order.getStatus())
+                && !OrderStatuses.RESERVED.equals(order.getStatus())) {
+            return ApiResponses.unprocessable("Order is not awaiting payment confirmation.");
+        }
+        if (!OrderStatuses.ARRANGED.equals(order.getStatus())) {
+            order.setStatus(OrderStatuses.ARRANGED);
+        }
+        order.setBuyerPaidAt(java.time.Instant.now());
+        if (order.getPaymentReference() == null || order.getPaymentReference().isBlank()) {
+            order.setPaymentReference("buyer_claimed_paid");
+        }
+        orderRepository.save(order);
+        return ResponseEntity.ok(Map.of(
+                "order", orderJson(order),
+                "message", "Marked as paid. Waiting for the seller to confirm."));
+    }
+
+    @PostMapping("/orders/{id}/mark-paid")
+    @Transactional
+    public ResponseEntity<?> markPaid(@PathVariable String id) {
+        String sellerId = AuthSupport.currentUserId();
+        OrderEntity order = orderRepository.findById(id).orElse(null);
+        if (order == null || !isSellerOf(order, sellerId)) {
+            return ApiResponses.notFound("Order not found.");
+        }
+        if (!OrderStatuses.ARRANGED.equals(order.getStatus())
+                && !OrderStatuses.RESERVED.equals(order.getStatus())) {
+            return ApiResponses.unprocessable("Only arranged orders can be marked paid.");
+        }
+        orderFulfillmentService.markPaid(order, "c2c", "seller_confirmed");
+        return ResponseEntity.ok(Map.of(
+                "order", orderJson(order),
+                "message", "Payment confirmed."));
+    }
+
+    @PostMapping("/orders/{id}/cancel")
+    @Transactional
+    public ResponseEntity<?> cancelOrder(@PathVariable String id) {
+        String userId = AuthSupport.currentUserId();
+        OrderEntity order = orderRepository.findById(id).orElse(null);
+        if (order == null) {
+            return ApiResponses.notFound("Order not found.");
+        }
+        boolean buyer = userId.equals(order.getUserId());
+        boolean seller = isSellerOf(order, userId);
+        if (!buyer && !seller) {
+            return ApiResponses.notFound("Order not found.");
+        }
+        if (OrderStatuses.PAID.equals(order.getStatus())
+                || OrderStatuses.COMPLETED.equals(order.getStatus())
+                || OrderStatuses.CANCELLED.equals(order.getStatus())) {
+            return ApiResponses.unprocessable("Order cannot be cancelled in its current state.");
+        }
+        order.setStatus(OrderStatuses.CANCELLED);
+        orderRepository.save(order);
+        return ResponseEntity.ok(Map.of(
+                "order", orderJson(order),
+                "message", "Order cancelled."));
     }
 
     @PostMapping("/orders/{id}/complete")
@@ -225,7 +340,12 @@ public class CheckoutController {
     public ResponseEntity<?> completeOrder(@PathVariable String id) {
         String userId = AuthSupport.currentUserId();
         OrderEntity order = orderRepository.findById(id).orElse(null);
-        if (order == null || !userId.equals(order.getUserId())) {
+        if (order == null) {
+            return ApiResponses.notFound("Order not found.");
+        }
+        boolean buyer = userId.equals(order.getUserId());
+        boolean seller = isSellerOf(order, userId);
+        if (!buyer && !seller) {
             return ApiResponses.notFound("Order not found.");
         }
         if (!OrderStatuses.PAID.equals(order.getStatus())
@@ -273,17 +393,30 @@ public class CheckoutController {
                 ? "meetup"
                 : request.method().trim();
         String reference = request.identifier() == null || request.identifier().isBlank()
-                ? method + "_test"
+                ? method
                 : request.identifier().trim();
         order.setPaymentGateway("c2c");
         order.setPaymentReference(reference);
         order.setStatus(OrderStatuses.ARRANGED);
+        if (!"meetup".equalsIgnoreCase(method)) {
+            order.setBuyerPaidAt(java.time.Instant.now());
+        }
         orderRepository.save(order);
         cartItemRepository.deleteByUserId(userId);
+        String message = "meetup".equalsIgnoreCase(method)
+                ? "Meetup arranged. Chat with the seller to pay and meet."
+                : "Payment details submitted. The seller will confirm when funds arrive.";
         return ResponseEntity.ok(Map.of(
                 "order", orderJson(order),
-                "test_mode", true,
-                "message", "Meetup arranged (test). Chat with the seller to pay and meet."));
+                "message", message));
+    }
+
+    private boolean isSellerOf(OrderEntity order, String sellerId) {
+        return orderItemRepository.findByOrderId(order.getId()).stream()
+                .map(OrderItem::getListingId)
+                .map(listingRepository::findById)
+                .flatMap(java.util.Optional::stream)
+                .anyMatch(l -> sellerId.equals(l.getUserId()));
     }
 
     private String resolveOrderRegion(OrderEntity order) {
@@ -323,11 +456,16 @@ public class CheckoutController {
     private Map<String, Object> orderJson(OrderEntity order) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", order.getId());
-        map.put("status", order.getStatus());
+        map.put(
+                "status",
+                OrderStatuses.apiStatus(order.getStatus(), order.getBuyerPaidAt()));
         map.put("total", order.getTotal());
         map.put("payment_gateway", order.getPaymentGateway());
         map.put("payment_reference", order.getPaymentReference());
         map.put("stripe_session_id", order.getStripeSessionId());
+        map.put("deal_method", order.getDealMethod());
+        map.put("shipping_address", order.getShippingAddress());
+        map.put("buyer_paid_at", ApiJson.formatInstant(order.getBuyerPaidAt()));
         map.put("created_at", ApiJson.formatInstant(order.getCreatedAt()));
         List<OrderItem> items = orderItemRepository.findByOrderId(order.getId());
         List<String> listingIds = items.stream().map(OrderItem::getListingId).toList();

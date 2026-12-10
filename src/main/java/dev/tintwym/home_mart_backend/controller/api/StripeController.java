@@ -96,7 +96,7 @@ public class StripeController {
                     user, order.getId(), order.getTotal(), currency, success, cancel);
             userRepository.save(user);
             order.setStripeSessionId(session.getId());
-            order.setPaymentGateway("stripe_test");
+            order.setPaymentGateway(stripeService.isTestMode() ? "stripe_test" : "stripe");
             orderRepository.save(order);
             orderFulfillmentService.markReserved(order);
 
@@ -104,10 +104,10 @@ public class StripeController {
             body.put("url", session.getUrl());
             body.put("session_id", session.getId());
             body.put("publishable_key", stripeService.getPublishableKey());
-            body.put("test_mode", true);
+            body.put("test_mode", stripeService.isTestMode());
             return ResponseEntity.ok(body);
         } catch (StripeException | IllegalStateException e) {
-            return ApiResponses.unprocessable("Unable to create Stripe test checkout: " + e.getMessage());
+            return ApiResponses.unprocessable("Unable to create Stripe checkout: " + e.getMessage());
         }
     }
 
@@ -123,16 +123,16 @@ public class StripeController {
             String outcome = orderFulfillmentService.fulfillStripePaidSession(session, user.getId());
             return switch (outcome) {
                 case "paid", "already_paid" -> ResponseEntity.ok(Map.of(
-                        "message", "Test payment successful.",
+                        "message", "Payment successful.",
                         "order_id", session.getMetadata() != null
                                 ? session.getMetadata().getOrDefault("order_id", "")
                                 : "",
-                        "test_mode", true,
+                        "test_mode", stripeService.isTestMode(),
                         "outcome", outcome));
                 case "conflict_refunded" -> ApiResponses.unprocessable(
-                        "Item was already sold. Your test payment was refunded.");
+                        "Item was already sold. Your payment was refunded.");
                 case "conflict_no_refund" -> ApiResponses.unprocessable(
-                        "Item was already sold. Contact support about your test payment.");
+                        "Item was already sold. Contact support about your payment.");
                 case "wrong_user", "not_found" -> ApiResponses.notFound("Order not found.");
                 default -> ApiResponses.unprocessable("Payment is not completed.");
             };
@@ -153,10 +153,23 @@ public class StripeController {
             Event event = stripeService.constructWebhookEvent(payload, signature);
             if ("checkout.session.completed".equals(event.getType())) {
                 Session session = deserializeSession(event);
-                if (session != null
-                        && "order".equals(
-                                session.getMetadata() == null ? null : session.getMetadata().get("type"))) {
-                    orderFulfillmentService.fulfillStripePaidSession(session, null);
+                if (session != null && session.getMetadata() != null) {
+                    String type = session.getMetadata().get("type");
+                    if ("order".equals(type)) {
+                        orderFulfillmentService.fulfillStripePaidSession(session, null);
+                    } else if ("slots".equals(type)
+                            && "paid".equalsIgnoreCase(session.getPaymentStatus())) {
+                        String uid = session.getMetadata().get("user_id");
+                        if (uid != null) {
+                            userRepository.findById(uid).ifPresent(user -> {
+                                int extra = user.getExtraListingSlots() == null
+                                        ? 0
+                                        : user.getExtraListingSlots();
+                                user.setExtraListingSlots(extra + 5);
+                                userRepository.save(user);
+                            });
+                        }
+                    }
                 }
             }
             return ResponseEntity.ok(Map.of("received", true));

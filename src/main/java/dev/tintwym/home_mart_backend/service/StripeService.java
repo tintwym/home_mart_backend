@@ -97,16 +97,50 @@ public class StripeService {
                 .putMetadata("order_id", orderId)
                 .putMetadata("user_id", user.getId())
                 .putMetadata("type", "order")
-                .putMetadata("test_mode", "true")
-                .putMetadata("purchase_mode", "test")
+                .putMetadata("test_mode", String.valueOf(isTestMode()))
                 .addLineItem(SessionCreateParams.LineItem.builder()
                         .setQuantity(1L)
                         .setPriceData(SessionCreateParams.LineItem.PriceData.builder()
                                 .setCurrency(currencyCode.toLowerCase())
                                 .setUnitAmount(unitAmount)
                                 .setProductData(SessionCreateParams.LineItem.PriceData.ProductData.builder()
-                                        .setName("Home Mart Order (TEST)")
-                                        .setDescription("Test purchase — Stripe test mode only")
+                                        .setName(isTestMode() ? "Home Mart Order (TEST)" : "Home Mart Order")
+                                        .setDescription(
+                                                isTestMode()
+                                                        ? "Stripe test-mode purchase"
+                                                        : "Home Mart marketplace purchase")
+                                        .build())
+                                .build())
+                        .build())
+                .build();
+        return Session.create(params);
+    }
+
+    public Session createSlotCheckoutSession(
+            User user,
+            BigDecimal usdAmount,
+            String currencyCode,
+            String successUrl,
+            String cancelUrl) throws StripeException {
+        requireConfigured();
+        Customer customer = ensureCustomer(user);
+        long unitAmount = ShopConfig.toStripeAmount(usdAmount, currencyCode);
+        SessionCreateParams params = SessionCreateParams.builder()
+                .setMode(SessionCreateParams.Mode.PAYMENT)
+                .setCustomer(customer.getId())
+                .setSuccessUrl(successUrl)
+                .setCancelUrl(cancelUrl)
+                .putMetadata("user_id", user.getId())
+                .putMetadata("type", "slots")
+                .putMetadata("slots", "5")
+                .addLineItem(SessionCreateParams.LineItem.builder()
+                        .setQuantity(1L)
+                        .setPriceData(SessionCreateParams.LineItem.PriceData.builder()
+                                .setCurrency(currencyCode.toLowerCase())
+                                .setUnitAmount(unitAmount)
+                                .setProductData(SessionCreateParams.LineItem.PriceData.ProductData.builder()
+                                        .setName("Home Mart — 5 listing slots")
+                                        .setDescription("Adds 5 extra listing slots to your account")
                                         .build())
                                 .build())
                         .build())

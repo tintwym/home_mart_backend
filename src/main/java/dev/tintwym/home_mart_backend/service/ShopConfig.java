@@ -30,8 +30,9 @@ public final class ShopConfig {
     public static final int TREND_DURATION_DAYS = 7;
     public static final BigDecimal TREND_PRICE = new BigDecimal("10");
     public static final BigDecimal SLOT_PRICE = new BigDecimal("5");
-    public static final int LISTING_LIMIT_INDIVIDUAL = 999_999;
-    public static final int LISTING_LIMIT_BUSINESS = 999_999;
+    /** C2C individuals get a modest free quota; businesses get more. */
+    public static final int LISTING_LIMIT_INDIVIDUAL = 15;
+    public static final int LISTING_LIMIT_BUSINESS = 100;
 
     public static int baseListingSlots(String sellerType) {
         if ("business".equalsIgnoreCase(sellerType)) {

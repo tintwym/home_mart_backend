@@ -67,6 +67,9 @@ public class AuthController {
         if (request.sellerType() != null
                 && (request.sellerType().equals("individual") || request.sellerType().equals("business"))) {
             user.setSellerType(request.sellerType());
+            if ("business".equals(request.sellerType())) {
+                user.setKycStatus("pending");
+            }
         }
         if (request.region() != null && !request.region().isBlank()) {
             String region = request.region().trim().toUpperCase();

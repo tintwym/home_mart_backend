@@ -52,6 +52,16 @@ public class Listing {
     @Column(name = "meetup_location")
     private String meetupLocation;
 
+    /** meetup | shipping | both */
+    @Column(name = "deal_method", length = 20)
+    private String dealMethod = "meetup";
+
+    @Column(name = "shipping_enabled")
+    private Boolean shippingEnabled = false;
+
+    @Column(name = "hidden")
+    private Boolean hidden = false;
+
     @Column(name = "trending_until")
     private Instant trendingUntil;
 
@@ -188,6 +198,38 @@ public class Listing {
 
     public void setMeetupLocation(String meetupLocation) {
         this.meetupLocation = meetupLocation;
+    }
+
+    public String getDealMethod() {
+        return dealMethod;
+    }
+
+    public void setDealMethod(String dealMethod) {
+        this.dealMethod = dealMethod;
+    }
+
+    public Boolean getShippingEnabled() {
+        return shippingEnabled;
+    }
+
+    public void setShippingEnabled(Boolean shippingEnabled) {
+        this.shippingEnabled = shippingEnabled;
+    }
+
+    public boolean isShippingEnabled() {
+        return Boolean.TRUE.equals(shippingEnabled);
+    }
+
+    public Boolean getHidden() {
+        return hidden;
+    }
+
+    public void setHidden(Boolean hidden) {
+        this.hidden = hidden;
+    }
+
+    public boolean isHidden() {
+        return Boolean.TRUE.equals(hidden);
     }
 
     public Instant getTrendingUntil() {

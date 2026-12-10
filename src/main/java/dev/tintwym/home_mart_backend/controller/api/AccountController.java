@@ -13,14 +13,19 @@ import dev.tintwym.home_mart_backend.repository.OrderItemRepository;
 import dev.tintwym.home_mart_backend.repository.OrderRepository;
 import dev.tintwym.home_mart_backend.repository.UserRepository;
 import dev.tintwym.home_mart_backend.mapper.ApiJson;
+import dev.tintwym.home_mart_backend.config.AppProperties;
 import dev.tintwym.home_mart_backend.service.ListingSoldService;
+import dev.tintwym.home_mart_backend.service.OrderStatuses;
 import dev.tintwym.home_mart_backend.service.ShopConfig;
+import dev.tintwym.home_mart_backend.service.StripeService;
 import dev.tintwym.home_mart_backend.utility.UlidService;
 import dev.tintwym.home_mart_backend.utility.ApiResponses;
 import dev.tintwym.home_mart_backend.utility.AuthSupport;
 import dev.tintwym.home_mart_backend.dto.ApiRequests.LocalPaymentDefaultRequest;
 import dev.tintwym.home_mart_backend.dto.ApiRequests.LocalPaymentRequest;
 import dev.tintwym.home_mart_backend.dto.ApiRequests.ProfileUpdateRequest;
+import com.stripe.exception.StripeException;
+import com.stripe.model.checkout.Session;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -50,6 +55,8 @@ public class AccountController {
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final ListingSoldService listingSoldService;
+    private final StripeService stripeService;
+    private final AppProperties appProperties;
 
     public AccountController(
             UserRepository userRepository,
@@ -59,7 +66,9 @@ public class AccountController {
             LocalPaymentMethodRepository localPaymentMethodRepository,
             OrderRepository orderRepository,
             OrderItemRepository orderItemRepository,
-            ListingSoldService listingSoldService) {
+            ListingSoldService listingSoldService,
+            StripeService stripeService,
+            AppProperties appProperties) {
         this.userRepository = userRepository;
         this.cartItemRepository = cartItemRepository;
         this.favoriteRepository = favoriteRepository;
@@ -68,6 +77,8 @@ public class AccountController {
         this.orderRepository = orderRepository;
         this.orderItemRepository = orderItemRepository;
         this.listingSoldService = listingSoldService;
+        this.stripeService = stripeService;
+        this.appProperties = appProperties;
     }
 
     @RequestMapping(value = "/profile", method = {RequestMethod.PATCH, RequestMethod.PUT})
@@ -108,6 +119,14 @@ public class AccountController {
                 return ApiResponses.unprocessable("Invalid seller_type.");
             }
             user.setSellerType(type);
+            if ("business".equals(type)
+                    && (user.getKycStatus() == null || "none".equals(user.getKycStatus()))) {
+                user.setKycStatus("pending");
+            }
+        }
+        if (request.storeName() != null) {
+            String store = request.storeName().trim();
+            user.setStoreName(store.isEmpty() ? null : store);
         }
         userRepository.save(user);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -150,9 +169,69 @@ public class AccountController {
     @PostMapping("/upgrades/slots")
     @Transactional
     public ResponseEntity<?> purchaseSlots() {
-        // Slot billing is not wired to Stripe yet — refuse silent free upgrades.
-        return ApiResponses.unprocessable(
-                "Listing slot purchases require payment configuration. Contact support or configure Stripe checkout for slots.");
+        User user = requireUser();
+        if (!stripeService.isConfigured()) {
+            return ApiResponses.unprocessable("Stripe is not configured for slot purchases.");
+        }
+        try {
+            String currency = ShopConfig.DEFAULT_CURRENCY.code();
+            String base = appProperties.getFrontendUrl();
+            if (base == null || base.isBlank()) {
+                base = appProperties.getUrl();
+            }
+            if (base.endsWith("/")) {
+                base = base.substring(0, base.length() - 1);
+            }
+            String success = base + "/upgrades?slots=success&session_id={CHECKOUT_SESSION_ID}";
+            String cancel = base + "/upgrades";
+            Session session = stripeService.createSlotCheckoutSession(
+                    user, ShopConfig.SLOT_PRICE, currency, success, cancel);
+            userRepository.save(user);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("url", session.getUrl());
+            body.put("session_id", session.getId());
+            body.put("publishable_key", stripeService.getPublishableKey());
+            body.put("test_mode", stripeService.isTestMode());
+            return ResponseEntity.ok(body);
+        } catch (StripeException | IllegalStateException e) {
+            return ApiResponses.unprocessable("Unable to start slot checkout: " + e.getMessage());
+        }
+    }
+
+    @PostMapping("/upgrades/slots/success")
+    @Transactional
+    public ResponseEntity<?> purchaseSlotsSuccess(@RequestBody Map<String, String> body) {
+        User user = requireUser();
+        String sessionId = body.get("sessionId");
+        if (sessionId == null || sessionId.isBlank()) {
+            sessionId = body.get("session_id");
+        }
+        if (sessionId == null || sessionId.isBlank()) {
+            return ApiResponses.unprocessable("session_id is required.");
+        }
+        try {
+            Session session = stripeService.retrieveSession(sessionId);
+            if (!"paid".equalsIgnoreCase(session.getPaymentStatus())) {
+                return ApiResponses.unprocessable("Payment is not completed.");
+            }
+            Map<String, String> metadata = session.getMetadata();
+            if (metadata == null || !"slots".equals(metadata.get("type"))) {
+                return ApiResponses.unprocessable("Invalid slot session.");
+            }
+            if (!user.getId().equals(metadata.get("user_id"))) {
+                return ApiResponses.notFound("Session not found.");
+            }
+            int extra = user.getExtraListingSlots() == null ? 0 : user.getExtraListingSlots();
+            user.setExtraListingSlots(extra + 5);
+            userRepository.save(user);
+            return ResponseEntity.ok(Map.of(
+                    "message", "Listing slots added.",
+                    "extra_listing_slots", user.getExtraListingSlots(),
+                    "max_slots",
+                    ShopConfig.maxListingSlots(user.getSellerType(), user.getExtraListingSlots())));
+        } catch (StripeException e) {
+            return ApiResponses.unprocessable("Unable to verify slot payment.");
+        }
     }
 
     @GetMapping("/orders/purchased")
@@ -160,7 +239,10 @@ public class AccountController {
     public ResponseEntity<?> purchasedOrders() {
         String userId = AuthSupport.currentUserId();
         List<OrderEntity> orders =
-                orderRepository.findByUserIdAndStatusIn(userId, List.of("paid", "completed", "arranged"));
+                orderRepository.findByUserIdOrderByCreatedAtDesc(userId).stream()
+                        .filter(o -> OrderStatuses.BUYER_VISIBLE.contains(o.getStatus())
+                                || OrderStatuses.PENDING.equals(o.getStatus()))
+                        .toList();
         List<Map<String, Object>> data = new ArrayList<>();
         for (OrderEntity order : orders) {
             data.add(orderJson(order));
@@ -261,11 +343,14 @@ public class AccountController {
     private Map<String, Object> orderJson(OrderEntity order) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("id", order.getId());
-        map.put("status", order.getStatus());
+        map.put(
+                "status",
+                OrderStatuses.apiStatus(order.getStatus(), order.getBuyerPaidAt()));
         map.put("total", order.getTotal() == null ? BigDecimal.ZERO : order.getTotal());
         map.put("payment_gateway", order.getPaymentGateway());
         map.put("payment_reference", order.getPaymentReference());
         map.put("stripe_session_id", order.getStripeSessionId());
+        map.put("buyer_paid_at", ApiJson.formatInstant(order.getBuyerPaidAt()));
         map.put("created_at", ApiJson.formatInstant(order.getCreatedAt()));
         List<Map<String, Object>> items = new ArrayList<>();
         for (OrderItem item : orderItemRepository.findByOrderId(order.getId())) {

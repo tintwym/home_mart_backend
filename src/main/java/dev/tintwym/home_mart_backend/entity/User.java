@@ -41,6 +41,13 @@ public class User {
     @Column(name = "seller_type", length = 20)
     private String sellerType = "individual";
 
+    @Column(name = "store_name", length = 120)
+    private String storeName;
+
+    /** none | pending | approved | rejected */
+    @Column(name = "kyc_status", length = 20)
+    private String kycStatus = "none";
+
     /** user | admin */
     @Column(length = 20)
     private String role = "user";
@@ -87,6 +94,9 @@ public class User {
         updatedAt = now;
         if (sellerType == null) {
             sellerType = "individual";
+        }
+        if (kycStatus == null) {
+            kycStatus = "none";
         }
         if (authProvider == null) {
             authProvider = "password";
@@ -188,6 +198,22 @@ public class User {
 
     public void setSellerType(String sellerType) {
         this.sellerType = sellerType;
+    }
+
+    public String getStoreName() {
+        return storeName;
+    }
+
+    public void setStoreName(String storeName) {
+        this.storeName = storeName;
+    }
+
+    public String getKycStatus() {
+        return kycStatus;
+    }
+
+    public void setKycStatus(String kycStatus) {
+        this.kycStatus = kycStatus;
     }
 
     public String getRole() {

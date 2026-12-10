@@ -86,10 +86,10 @@ public class AdminListingsController {
         if (body.containsKey("hidden")) {
             Object raw = body.get("hidden");
             boolean hidden = raw instanceof Boolean b ? b : Boolean.parseBoolean(String.valueOf(raw));
+            listing.setHidden(hidden);
+            // Migrate away from legacy title-prefix hide.
             String title = listing.getTitle() == null ? "" : listing.getTitle();
-            if (hidden && !title.startsWith("[HIDDEN] ")) {
-                listing.setTitle("[HIDDEN] " + title);
-            } else if (!hidden && title.startsWith("[HIDDEN] ")) {
+            if (title.startsWith("[HIDDEN] ")) {
                 listing.setTitle(title.substring("[HIDDEN] ".length()));
             }
         }

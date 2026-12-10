@@ -22,8 +22,8 @@ public final class ApiRequests {
             @NotBlank @Size(max = 255) String name,
             @NotBlank @Email String email,
             @NotBlank @Size(min = 8, max = 255) String password,
-            String passwordConfirmation,
-            String sellerType,
+            @JsonAlias({"password_confirmation"}) String passwordConfirmation,
+            @JsonAlias({"seller_type"}) String sellerType,
             String region) {
     }
 
@@ -48,7 +48,8 @@ public final class ApiRequests {
             @Size(max = 50) String phone,
             String address,
             String region,
-            String sellerType) {
+            @JsonAlias({"seller_type"}) String sellerType,
+            @JsonAlias({"store_name"}) @Size(max = 120) String storeName) {
     }
 
     public record LocalPaymentRequest(
@@ -59,24 +60,27 @@ public final class ApiRequests {
     }
 
     public record LocalPaymentDefaultRequest(
-            @NotBlank String localPaymentMethodId) {
+            @JsonAlias({"local_payment_method_id"}) @NotBlank String localPaymentMethodId) {
     }
 
     public record LocalPayRequest(
-            @NotBlank String orderId,
+            @JsonAlias({"order_id"}) @NotBlank String orderId,
             @Size(max = 30) String method,
             @Size(max = 50) String identifier,
-            Boolean saveMethod) {
+            @JsonAlias({"save_method"}) Boolean saveMethod) {
     }
 
     public record ListingRequest(
-            @NotBlank String subcategoryId,
+            @JsonAlias({"subcategory_id"}) @NotBlank String subcategoryId,
             @NotBlank @Size(max = 255) String title,
             @NotBlank String description,
             @NotBlank String condition,
             @NotNull @DecimalMin("0") @DecimalMax("99999999") BigDecimal price,
-            @Size(max = 2048) String imageUrl,
-            @Size(max = 255) String meetupLocation) {
+            @JsonAlias({"image_url"}) @Size(max = 2048) String imageUrl,
+            @JsonAlias({"image_urls"}) java.util.List<@Size(max = 2048) String> imageUrls,
+            @JsonAlias({"meetup_location"}) @Size(max = 255) String meetupLocation,
+            @JsonAlias({"deal_method"}) @Size(max = 20) String dealMethod,
+            @JsonAlias({"shipping_enabled"}) Boolean shippingEnabled) {
     }
 
     public record ReviewRequest(
@@ -108,10 +112,12 @@ public final class ApiRequests {
             String recoveryCode) {
     }
 
-    public record StripeSessionRequest(@NotBlank String sessionId) {
+    public record StripeSessionRequest(
+            @JsonAlias({"session_id"}) @NotBlank String sessionId) {
     }
 
-    public record StripeOrderRequest(@NotBlank String orderId) {
+    public record StripeOrderRequest(
+            @JsonAlias({"order_id"}) @NotBlank String orderId) {
     }
 
     public record StripeDefaultPaymentRequest(@NotBlank String paymentMethodId) {
