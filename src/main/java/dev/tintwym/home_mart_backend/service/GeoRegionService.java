@@ -78,8 +78,11 @@ public class GeoRegionService {
     }
 
     /**
-     * GPS / IP / timezone only — ignores saved {@code shop_region} cookie.
+     * GPS / timezone / IP — ignores saved {@code shop_region} cookie.
      * Used by {@code GET /api/detect-region} so Allow Location can overwrite a stale default (e.g. MM → VN).
+     *
+     * <p>Order matters: browser calls often arrive via Vercel rewrite, so {@code clientIp} is the
+     * proxy's US egress — timezone must beat IP, otherwise Vietnam users become {@code US}.
      */
     public String detectFromLocation(HttpServletRequest request) {
         if (shopProperties.isGpsRegionEnabled()) {
@@ -89,12 +92,14 @@ public class GeoRegionService {
             }
         }
 
+        // Device timezone is where the user actually is (works when GPS is denied).
+        String fromTz = fromTimezone(request);
+        if (fromTz != null) {
+            return fromTz;
+        }
+
         String ip = clientIp(request);
         if (isPrivateOrLocalIp(ip)) {
-            String fromTz = fromTimezone(request);
-            if (fromTz != null) {
-                return fromTz;
-            }
             return shopProperties.getDefaultRegionPrivate();
         }
 
