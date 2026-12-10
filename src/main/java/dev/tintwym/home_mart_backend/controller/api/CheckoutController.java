@@ -348,9 +348,9 @@ public class CheckoutController {
         if (!buyer && !seller) {
             return ApiResponses.notFound("Order not found.");
         }
-        if (!OrderStatuses.PAID.equals(order.getStatus())
-                && !OrderStatuses.ARRANGED.equals(order.getStatus())) {
-            return ApiResponses.unprocessable("Order cannot be completed in its current state.");
+        if (!OrderStatuses.PAID.equals(order.getStatus())) {
+            return ApiResponses.unprocessable(
+                    "Order must be paid before it can be completed.");
         }
         orderFulfillmentService.markCompleted(order);
         return ResponseEntity.ok(Map.of(
