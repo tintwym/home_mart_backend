@@ -74,7 +74,14 @@ public class GeoRegionService {
         if (fromPicker != null) {
             return fromPicker;
         }
+        return detectFromLocation(request);
+    }
 
+    /**
+     * GPS / IP / timezone only — ignores saved {@code shop_region} cookie.
+     * Used by {@code GET /api/detect-region} so Allow Location can overwrite a stale default (e.g. MM → VN).
+     */
+    public String detectFromLocation(HttpServletRequest request) {
         if (shopProperties.isGpsRegionEnabled()) {
             String fromGps = fromGps(request);
             if (fromGps != null) {
@@ -208,11 +215,14 @@ public class GeoRegionService {
     }
 
     private String fromTimezone(HttpServletRequest request) {
-        String tz = cookieValue(request, "user_timezone");
+        String tz = request.getHeader("X-User-Timezone");
+        if (tz == null || tz.isBlank()) {
+            tz = cookieValue(request, "user_timezone");
+        }
         if (tz == null || tz.isBlank()) {
             return null;
         }
-        tz = URLDecoder.decode(tz, StandardCharsets.UTF_8);
+        tz = URLDecoder.decode(tz.trim(), StandardCharsets.UTF_8);
         return TIMEZONE_TO_REGION.get(tz);
     }
 

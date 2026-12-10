@@ -137,7 +137,8 @@ public class BootstrapController {
 
     @GetMapping("/detect-region")
     public ResponseEntity<?> detectRegion(HttpServletRequest request) {
-        String region = geoRegionService.detect(request);
+        // Ignore saved shop_region cookie — GPS/IP must win so Allow Location can switch MM→VN.
+        String region = geoRegionService.detectFromLocation(request);
         if (region == null || !ShopConfig.REGIONS.contains(region)) {
             region = "MM";
         }
